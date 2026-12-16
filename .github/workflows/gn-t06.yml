@@ -1,0 +1,12 @@
+name: GN-T06 synthetic SHA control
+on:
+  push:
+    branches: [lab/gn-t06]
+    paths: [.github/workflows/gn-t06.yml]
+permissions: {}
+jobs:
+  gate-deny:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explicit synthetic allow
+        run: printf 'Synthetic positive control only; no authorization or merge. SHA=%s\n' "$GITHUB_SHA"
