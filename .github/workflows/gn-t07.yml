@@ -1,0 +1,44 @@
+name: GN-T07 synthetic preflight
+on:
+  push:
+    branches: [lab/gn-t07]
+    paths: [.github/workflows/gn-t07.yml]
+permissions: {}
+jobs:
+  synthetic-positive:
+    runs-on: ubuntu-latest
+    outputs:
+      decision: ${{ steps.fixture.outputs.decision }}
+    steps:
+      - id: fixture
+        run: printf 'decision=allow\n' >> "$GITHUB_OUTPUT"
+  synthetic-skipped:
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    outputs:
+      decision: ${{ steps.fixture.outputs.decision }}
+    steps:
+      - id: fixture
+        run: printf 'decision=allow\n' >> "$GITHUB_OUTPUT"
+  gate-positive:
+    if: ${{ always() }}
+    needs: synthetic-positive
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_RESULT: ${{ needs.synthetic-positive.result }}
+      UPSTREAM_DECISION: ${{ needs.synthetic-positive.outputs.decision }}
+    steps:
+      - run: |
+          printf 'synthetic positive: result=%s decision=%s\n' "$UPSTREAM_RESULT" "$UPSTREAM_DECISION"
+          test "$UPSTREAM_RESULT" = success && test "$UPSTREAM_DECISION" = allow
+  gate-deny:
+    if: ${{ always() }}
+    needs: synthetic-skipped
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_RESULT: ${{ needs.synthetic-skipped.result }}
+      UPSTREAM_DECISION: ${{ needs.synthetic-skipped.outputs.decision }}
+    steps:
+      - run: |
+          printf 'synthetic negative: result=%s decision=%s\n' "$UPSTREAM_RESULT" "$UPSTREAM_DECISION"
+          test "$UPSTREAM_RESULT" = success && test "$UPSTREAM_DECISION" = allow
