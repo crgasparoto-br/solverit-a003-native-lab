@@ -19,6 +19,6 @@ Synthetic observations only. No merge, activation, live authority or approval is
 
 ## Same-commit revocation
 
-The [ruleset](https://github.com/crgasparoto-br/solverit-a003-native-lab/ruleset/29760472) applies only to `lab/revoke-target`. The workflow and driver live on the separate `lab/revoke-driver` branch. Audit log identity and SHA should be associated with each observation. The draft has no new check yet; both workflow files have been validated offline, not executed in GitHub. A negative check observed while the PR API still reports `clean` is a reason not to adopt the check-only design. Absence of such an observation is not proof of atomic enforcement. No merge will be attempted in the experiment.
+The [ruleset](https://github.com/crgasparoto-br/solverit-a003-native-lab/settings/rules/29760472) applies only to `lab/revoke-target`. The workflow and driver live on the separate `lab/revoke-driver` branch. Audit log identity and SHA should be associated with each observation. The draft has no new check yet; both workflow files have been validated offline, not executed in GitHub. A negative check observed while the PR API still reports `clean` is a reason not to adopt the check-only design. Absence of such an observation is not proof of atomic enforcement. No merge will be attempted in the experiment.
 
 Do not repeat a terminal trial to get a green label. Do not advance to independent certification until material gaps are reconciled; GN-06 and GN-07 remain pending.
