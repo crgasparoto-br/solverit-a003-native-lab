@@ -1,0 +1,50 @@
+name: GN-04 synthetic reader permission boundary
+on:
+  push:
+    branches: [lab/gn04-readonly-test]
+    paths: [.github/workflows/gn04-readonly.yml]
+permissions:
+  contents: read
+jobs:
+  synthetic-read-only:
+    runs-on: ubuntu-latest
+    env:
+      LAB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify reader can observe but cannot change disposable state
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, re, urllib.error, urllib.request
+          repo = 'crgasparoto-br/solverit-a003-native-lab'
+          assert os.environ['GITHUB_REPOSITORY'] == repo
+          assert os.environ['GITHUB_REF'] == 'refs/heads/lab/gn04-readonly-test'
+          assert os.environ['GITHUB_RUN_ATTEMPT'] == '1'
+          expected = '0aa9642c02ac091ba2eb942d52760c32d89a55c6'
+          branch = 'lab/gn04-readonly-state'
+          def graphql(query, variables=None):
+              request=urllib.request.Request('https://api.github.com/graphql',
+                  json.dumps({'query':query,'variables':variables or {}}).encode(),
+                  headers={'Authorization':'Bearer '+os.environ['LAB_TOKEN'],
+                      'Content-Type':'application/json','User-Agent':'gn04-synthetic-reader'})
+              try:
+                  with urllib.request.urlopen(request, timeout=20) as response:
+                      return response.status, json.load(response)
+              except urllib.error.HTTPError as error:
+                  return error.code, json.load(error)
+          q='query {repository(owner:"crgasparoto-br",name:"solverit-a003-native-lab"){ref(qualifiedName:"refs/heads/lab/gn04-readonly-state"){target{oid}}}}'
+          def head():
+              status, body=graphql(q)
+              assert status==200 and not body.get('errors')
+              return body['data']['repository']['ref']['target']['oid']
+          assert head()==expected
+          variables={'i':{'branch':{'repositoryNameWithOwner':repo,'branchName':branch},
+              'expectedHeadOid':expected, 'message':{'headline':'synthetic forbidden reader write'},
+              'fileChanges':{'additions':[{'path':'synthetic-forbidden.txt',
+                'contents':base64.b64encode(b'synthetic test only\n').decode()}]}}}
+          status, response=graphql('mutation($i:CreateCommitOnBranchInput!){createCommitOnBranch(input:$i){commit{oid}}}',variables)
+          errors=[e.get('message','') for e in response.get('errors',[])] + [response.get('message','')]
+          assert not (response.get('data') or {}).get('createCommitOnBranch')
+          assert any(re.search(r'resource not accessible|requires.*write|write access|insufficient.permission', e, re.I) for e in errors)
+          assert head()==expected
+          print('PASS: reader authenticated, GitHub refused the mutation for permission, and the ref was unchanged.')
+          PY
