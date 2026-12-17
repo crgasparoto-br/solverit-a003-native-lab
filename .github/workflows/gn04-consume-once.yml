@@ -1,0 +1,66 @@
+name: GN04 durable consumption observation
+on:
+  push:
+    branches: ["lab/gn04-consume-once"]
+    paths: [".github/workflows/gn04-consume-once.yml"]
+permissions: {}
+jobs:
+  consume:
+    if: github.repository_id == '1499935566' && github.ref == 'refs/heads/lab/gn04-consume-once' && github.run_attempt == '1'
+    name: Persist one synthetic consumption receipt
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      receipt: ${{ steps.consume.outputs.receipt }}
+    steps:
+      - id: consume
+        name: Update the dedicated branch at one pinned head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          R='crgasparoto-br/solverit-a003-native-lab'
+          B='lab/gn04-consume-once'
+          P='gn04-consumed/synthetic-gn-t03-v1.json'
+          test "$GITHUB_REPOSITORY" = "$R"
+          test "$GITHUB_REF" = "refs/heads/$B"
+          test "$(gh api "repos/$R/git/ref/heads/$B" --jq .object.sha)" = "$GITHUB_SHA"
+          D="$(printf '{"authorization":"synthetic-gn-t03-v1","state":"consumed"}\n' | base64 -w0)"
+          Q='mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}'
+          jq -cn --arg q "$Q" --arg r "$R" --arg b "$B" --arg h "$GITHUB_SHA" --arg p "$P" --arg d "$D" '{query:$q,variables:{input:{branch:{repositoryNameWithOwner:$r,branchName:$b},expectedHeadOid:$h,message:{headline:"GN04 synthetic consumption receipt"},fileChanges:{additions:[{path:$p,contents:$d}]}}}}' |
+            gh api graphql --input - > "$RUNNER_TEMP/gn04.json"
+          O="$(jq -er 'if (.errors // [] | length) == 0 then .data.createCommitOnBranch.commit.oid else empty end' "$RUNNER_TEMP/gn04.json")"
+          [[ "$O" =~ ^[0-9a-f]{40}$ && "$O" != "$GITHUB_SHA" ]]
+          test "$(gh api "repos/$R/git/ref/heads/$B" --jq .object.sha)" = "$O"
+          printf 'receipt=%s\n' "$O" >> "$GITHUB_OUTPUT"
+          printf 'One synthetic consumption recorded: %s\n' "$O"
+  replay:
+    if: github.repository_id == '1499935566' && github.ref == 'refs/heads/lab/gn04-consume-once' && github.run_attempt == '1'
+    needs: consume
+    name: Fresh reader reconciles the same authorization
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Read fixed bytes and reject replay without writing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECEIPT: ${{ needs.consume.outputs.receipt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          R='crgasparoto-br/solverit-a003-native-lab'
+          B='lab/gn04-consume-once'
+          P='gn04-consumed/synthetic-gn-t03-v1.json'
+          [[ "$RECEIPT" =~ ^[0-9a-f]{40}$ && "$RECEIPT" != "$GITHUB_SHA" ]]
+          test "$(gh api "repos/$R/git/ref/heads/$B" --jq .object.sha)" = "$RECEIPT"
+          gh api "repos/$R/commits/$RECEIPT" > "$RUNNER_TEMP/gn04-commit.json"
+          jq -e --arg h "$GITHUB_SHA" --arg p "$P" '(.parents|map(.sha))==[$h] and (.files|map(.filename))==[$p] and .files[0].status=="added"' "$RUNNER_TEMP/gn04-commit.json" >/dev/null
+          gh api "repos/$R/contents/$P?ref=$RECEIPT" --jq .content | tr -d '\n' | base64 -d > "$RUNNER_TEMP/gn04-receipt.json"
+          printf '{"authorization":"synthetic-gn-t03-v1","state":"consumed"}\n' | cmp -s - "$RUNNER_TEMP/gn04-receipt.json"
+          test "$(gh api "repos/$R/git/ref/heads/$B" --jq .object.sha)" = "$RECEIPT"
+          printf 'Same synthetic authorization already consumed; no replay mutation was attempted. Receipt: %s\n' "$RECEIPT"
