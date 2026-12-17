@@ -1,0 +1,122 @@
+name: GN-04 signed synthetic ledger integration
+on:
+  push:
+    branches: [lab/gn04-signed-test]
+    paths: [.github/workflows/gn04-signed.yml]
+permissions: {}
+jobs:
+  synthetic-writer:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      oid: ${{ steps.publish.outputs.oid }}
+      public_key: ${{ steps.publish.outputs.public_key }}
+    env:
+      LAB_TOKEN: ${{ github.token }}
+    steps:
+      - id: publish
+        name: Sign and publish one synthetic entry
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, os, pathlib, subprocess, tempfile, urllib.parse, urllib.request
+          repo = 'crgasparoto-br/solverit-a003-native-lab'
+          assert os.environ['GITHUB_REPOSITORY']==repo
+          assert os.environ['GITHUB_REF']=='refs/heads/lab/gn04-signed-test'
+          target='lab/gn04-signed-state'
+          parent='0aa9642c02ac091ba2eb942d52760c32d89a55c6'
+          headers={'Authorization':'Bearer '+os.environ['LAB_TOKEN'], 'Content-Type':'application/json', 'User-Agent':'gn04-synthetic-integration'}
+          rest='https://api.github.com/repos/'+repo+'/'
+          def request(url, data=None):
+              with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers),timeout=25) as response:
+                  return json.load(response)
+          def head():
+              return request(rest+'branches/'+urllib.parse.quote(target,safe=''))['commit']['sha']
+          def canonical(x):
+              return json.dumps(x,sort_keys=True,separators=(',',':')).encode()
+          record={'domain':'a003-lab-fixture-v1','ledger_parent':parent,'slot':1,
+                  'candidate':os.environ['GITHUB_SHA'],'request':'synthetic-run-'+os.environ['GITHUB_RUN_ID']}
+          def b64(x):
+              return base64.b64encode(x).decode()
+          def openssl(*argv):
+              return subprocess.run(['openssl',*argv],capture_output=True,check=False).returncode==0
+          assert os.environ['GITHUB_RUN_ATTEMPT']=='1' and head()==parent
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d)
+              assert openssl('genpkey','-algorithm','ED25519','-out',str(p/'key'))
+              assert openssl('pkey','-in',str(p/'key'),'-pubout','-out',str(p/'pub'))
+              p.joinpath('entry').write_bytes(canonical(record))
+              assert openssl('pkeyutl','-sign','-inkey',str(p/'key'),'-rawin','-in',str(p/'entry'),'-out',str(p/'sig'))
+              pub=p.joinpath('pub').read_bytes()
+              files=[{'path':'synthetic-ledger/entry.json','contents':b64(canonical(record))},
+                     {'path':'synthetic-ledger/entry.sig','contents':b64(p.joinpath('sig').read_bytes())}]
+              mutation='mutation($i:CreateCommitOnBranchInput!){createCommitOnBranch(input:$i){commit{oid}}}'
+              variables={'i':{'branch':{'repositoryNameWithOwner':repo,'branchName':target},
+                  'expectedHeadOid':parent,'message':{'headline':'test: append signed synthetic ledger entry'},
+                  'fileChanges':{'additions':files}}}
+              response=request('https://api.github.com/graphql',json.dumps({'query':mutation,'variables':variables}).encode())
+              assert not response.get('errors')
+              oid=response['data']['createCommitOnBranch']['commit']['oid']
+              with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+                  out.write('oid='+oid+'\n')
+                  out.write('public_key='+b64(pub)+'\n')
+              print(f'Synthetic entry committed at {oid}; private key remains ephemeral.')
+          PY
+  synthetic-reader:
+    needs: synthetic-writer
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      LAB_TOKEN: ${{ github.token }}
+      LEDGER_OID: ${{ needs.synthetic-writer.outputs.oid }}
+      LEDGER_PUBLIC_KEY: ${{ needs.synthetic-writer.outputs.public_key }}
+    steps:
+      - name: Verify public key, ledger bytes and candidate on a fresh runner
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, os, pathlib, subprocess, tempfile, urllib.parse, urllib.request
+          repo = 'crgasparoto-br/solverit-a003-native-lab'
+          assert os.environ['GITHUB_REPOSITORY']==repo
+          assert os.environ['GITHUB_REF']=='refs/heads/lab/gn04-signed-test'
+          target='lab/gn04-signed-state'
+          parent='0aa9642c02ac091ba2eb942d52760c32d89a55c6'
+          headers={'Authorization':'Bearer '+os.environ['LAB_TOKEN'], 'Content-Type':'application/json', 'User-Agent':'gn04-synthetic-integration'}
+          rest='https://api.github.com/repos/'+repo+'/'
+          def request(url, data=None):
+              with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers),timeout=25) as response:
+                  return json.load(response)
+          def head():
+              return request(rest+'branches/'+urllib.parse.quote(target,safe=''))['commit']['sha']
+          def canonical(x):
+              return json.dumps(x,sort_keys=True,separators=(',',':')).encode()
+          record={'domain':'a003-lab-fixture-v1','ledger_parent':parent,'slot':1,
+                  'candidate':os.environ['GITHUB_SHA'],'request':'synthetic-run-'+os.environ['GITHUB_RUN_ID']}
+          def b64(x):
+              return base64.b64encode(x).decode()
+          def openssl(*argv):
+              return subprocess.run(['openssl',*argv],capture_output=True,check=False).returncode==0
+          oid=os.environ['LEDGER_OID']
+          assert head()==oid
+          commit=request(rest+'commits/'+oid)
+          assert [x['sha'] for x in commit['parents']]==[parent]
+          assert {x['filename'] for x in commit['files']}=={'synthetic-ledger/entry.json','synthetic-ledger/entry.sig'}
+          def contents(path):
+              obj=request(rest+'contents/'+path+'?ref='+oid)
+              assert obj['encoding']=='base64'
+              return base64.b64decode(obj['content'])
+          entry,sig=contents('synthetic-ledger/entry.json'),contents('synthetic-ledger/entry.sig')
+          assert entry==canonical(record)
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d)
+              p.joinpath('pub').write_bytes(base64.b64decode(os.environ['LEDGER_PUBLIC_KEY'],validate=True))
+              p.joinpath('sig').write_bytes(sig)
+              p.joinpath('entry').write_bytes(entry)
+              def verify():
+                  return openssl('pkeyutl','-verify','-pubin','-inkey',str(p/'pub'),'-rawin','-in',str(p/'entry'),'-sigfile',str(p/'sig'))
+              assert verify()
+              p.joinpath('entry').write_bytes(canonical(dict(record,slot=2)))
+              assert not verify()
+          assert head()==oid
+          print('PASS: authenticated bytes and Git parent verified on the fresh read-only runner; altered slot rejected.')
+          PY
