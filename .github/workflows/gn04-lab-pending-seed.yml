@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Seed the fixed draft with a pending check only
+      - name: Verify a negative-only control and seed the fixed draft
         env:
           LAB_APP_KEY: ${{ secrets.GN04_LAB_CHECKS_PRIVATE_KEY }}
         shell: bash
@@ -35,6 +35,7 @@ jobs:
           APP = 6259136
           INSTALLATION = 193883671
           NAME = "gn04-candidate-authority"
+          CONTROL = "gn04-terminal-negative-control"
           PREFIX = "/repos/" + REPO
           
           def request(method, path, token=None, body=None):
@@ -81,7 +82,20 @@ jobs:
               _, reply = request("GET", PREFIX + "/commits/" + HEAD + "/check-runs?filter=all&per_page=100")
               rows = reply["check_runs"]
               need(reply["total_count"] == len(rows) and len(rows) < 100, "incomplete check inventory")
-              return [row for row in rows if row["name"] == NAME]
+              return [row for row in rows if row["name"] in {NAME, CONTROL}]
+          
+          def negative_terminal_control(token):
+              # Both conclusions deny; this never publishes a success or a neutral result.
+              code, row = request("POST", PREFIX + "/check-runs", token, {"name":CONTROL,"head_sha":HEAD,"status":"completed","conclusion":"cancelled","external_id":"gn04-lab-control:" + os.environ["GITHUB_RUN_ID"]})
+              need(code == 201 and row["app"]["id"] == APP and row["head_sha"] == HEAD and row["name"] == CONTROL and row["status"] == "completed" and row["conclusion"] == "cancelled", "terminal control creation not verified; no retry")
+              check_id = row["id"]
+              endpoint = PREFIX + "/check-runs/" + str(check_id)
+              _, before = request("GET", endpoint, token)
+              need(before["id"] == check_id and before["app"]["id"] == APP and before["name"] == CONTROL and before["head_sha"] == HEAD and before["status"] == "completed" and before["conclusion"] == "cancelled", "terminal control initial read-back differs")
+              patched, _ = request("PATCH", endpoint, token, {"status":"completed","conclusion":"failure"})
+              _, after = request("GET", endpoint, token)
+              need(patched == 200 and after["id"] == check_id and after["app"]["id"] == APP and after["name"] == CONTROL and after["head_sha"] == HEAD and after["status"] == "completed" and after["conclusion"] == "failure", "terminal control negative read-back differs; no retry")
+              print("Negative-only control confirmed:", check_id, "cancelled to failure")
           
           def main():
               need(os.environ.get("GITHUB_REPOSITORY") == REPO and os.environ.get("GITHUB_REPOSITORY_ID") == str(REPO_ID), "wrong repository")
@@ -119,6 +133,9 @@ jobs:
                   validate_fixture()
                   validate_rule()
                   need(check_rows() == [], "check already exists; no writes")
+                  negative_terminal_control(token)
+                  validate_fixture()
+                  validate_rule()
                   sc, created = request("POST", PREFIX + "/check-runs", token, {"name":NAME,"head_sha":HEAD,"status":"in_progress","external_id":"gn04-lab-seed:" + os.environ["GITHUB_RUN_ID"]})
                   need(sc == 201 and created["app"]["id"] == APP and created["head_sha"] == HEAD and created["status"] == "in_progress" and created["conclusion"] is None, "check identity or state differs; no retry")
                   check_id = created["id"]
