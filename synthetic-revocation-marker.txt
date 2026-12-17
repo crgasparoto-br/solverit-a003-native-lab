@@ -1,0 +1,1 @@
+Synthetic A-003 test marker. This candidate has no production data, credentials, executable code or approval.
