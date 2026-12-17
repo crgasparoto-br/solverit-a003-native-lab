@@ -1,0 +1,24 @@
+# GN-05 remaining evidence map
+
+Synthetic observations only. No merge, activation, live authority or approval is granted by this file. Original runs are catalogued in [the evidence index](GN04-SYNTHETIC-EVIDENCE.md).
+
+| Control | Present state | Next evidence that would materially change the result |
+| --- | --- | --- |
+| GN-T01 concurrency | Real Git CAS observed one winner and a refusal, but the harness failed and did not establish exclusive writers. | One controlled writer path with complete effects and a verified ACL; preserve the original failed run. |
+| GN-T02 interrupted runner | Not shown. | Evidence that a tested interruption does not leave an accepted authorization. Do not equate a job timeout with revocation. |
+| GN-T03 authorization reuse | Covered only in the in-memory signature contract. | Read-back of durable consumption by a fresh runner with identity and one accepted effect. |
+| GN-T04 historical alteration | Older and divergent fixture views rejected. | Protected authority and checkpoint evaluated after a real restore of disposable state; lab fixture pin is not independent custody. |
+| GN-T05 incorrect issuer | Ruleset 29760472 is active on the single disposable target and pins the check to App 6259136. | Verify that the configured origin, not merely a check name, determines the PR result; app creation alone is not enforcement evidence. |
+| GN-T06 changed candidate | Check missing on the new SHA; the synthetic PR became blocked. | None for the narrow test. Do not reuse this as proof of same-SHA revocation. |
+| GN-T07 non-qualifying result | Skipped prerequisite denied by an explicit required check in the synthetic PR. | Reconcile cancellation and other non-qualifying cases with the integrated policy, not the skipped label alone. |
+| GN-T08 uncertain ACK | Discarded HTTP 200 response reconciled using one read-only recovery and no resend. | An actual ambiguous result needs separate evidence; a successful but intentionally discarded response is not a transport failure. |
+| GN-T09 authority unavailable | A missing same-name check reports blocked on the fixed target while PR #3 is draft. | Live evidence on a ready synthetic fixture with the required pending/negative state. A draft cannot demonstrate eligibility. |
+| GN-T10 independent runner | One fresh reader verified a signed entry. | Durable recovery and independently authenticated trust root are missing. |
+| GN-T11 self-approval | Not shown. | Independent identities, recorded denial of self-approval, and confirmation that configuration prevents it rather than relying on convention. |
+| GN-T12 GitHub Free | The public lab uses GitHub Actions, the repository ruleset, a restricted environment and a checks-only App. | End-to-end feasibility is undecided. No paid or external dependency was used for this prepared fixture. |
+
+## Same-commit revocation
+
+The [ruleset](https://github.com/crgasparoto-br/solverit-a003-native-lab/ruleset/29760472) applies only to `lab/revoke-target`. The workflow and driver live on the separate `lab/revoke-driver` branch. Audit log identity and SHA should be associated with each observation. The draft has no new check yet; both workflow files have been validated offline, not executed in GitHub. A negative check observed while the PR API still reports `clean` is a reason not to adopt the check-only design. Absence of such an observation is not proof of atomic enforcement. No merge will be attempted in the experiment.
+
+Do not repeat a terminal trial to get a green label. Do not advance to independent certification until material gaps are reconciled; GN-06 and GN-07 remain pending.
