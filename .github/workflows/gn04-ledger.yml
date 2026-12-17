@@ -1,0 +1,76 @@
+name: GN-04 synthetic signed ledger proof
+on:
+  push:
+    branches: [lab/gn04-ledger]
+    paths: [.github/workflows/gn04-ledger.yml]
+permissions: {}
+jobs:
+  synthetic-signature-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Exercise ephemeral Ed25519 fixtures
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, subprocess, tempfile
+          
+          def canonical(value):
+              return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+          
+          def command(*argv):
+              return subprocess.run(argv, capture_output=True, check=False).returncode == 0
+          
+          def verify(records, trusted_key, expected_domain, expected_floor, expected_head, root):
+              seen_auth, seen_slots = set(), set()
+              floor = expected_floor
+              for seq, (entry, sig) in enumerate(records, 1):
+                  fields = {"domain", "n", "prev", "candidate", "authorization", "slot"}
+                  if set(entry) != fields:
+                      return False
+                  if (entry["domain"], entry["n"], entry["prev"], entry["candidate"]) != (
+                      expected_domain, seq, floor, expected_head
+                  ):
+                      return False
+                  if entry["authorization"] in seen_auth or entry["slot"] in seen_slots:
+                      return False
+                  root.joinpath("record").write_bytes(canonical(entry))
+                  root.joinpath("signature").write_bytes(sig)
+                  if not command("openssl", "pkeyutl", "-verify", "-pubin", "-inkey",
+                                 str(trusted_key), "-rawin", "-in", str(root/"record"),
+                                 "-sigfile", str(root/"signature")):
+                      return False
+                  seen_auth.add(entry["authorization"])
+                  seen_slots.add(entry["slot"])
+                  floor = hashlib.sha256(canonical(entry) + sig).hexdigest()
+              return bool(records)
+          
+          with tempfile.TemporaryDirectory() as d:
+              p = pathlib.Path(d)
+              for identity in ("issuer", "other"):
+                  assert command("openssl", "genpkey", "-algorithm", "ED25519", "-out", str(p/identity))
+                  assert command("openssl", "pkey", "-in", str(p/identity), "-pubout", "-out", str(p/(identity+".pub")))
+              def sign(entry, identity="issuer"):
+                  p.joinpath("record").write_bytes(canonical(entry))
+                  assert command("openssl", "pkeyutl", "-sign", "-inkey", str(p/identity),
+                                 "-rawin", "-in", str(p/"record"), "-out", str(p/"signature"))
+                  return entry, p.joinpath("signature").read_bytes()
+              def check(rows):
+                  return verify(rows, p/"issuer.pub", "gn04-synthetic-v1", "0"*64, "a"*40, p)
+              a, sa = sign(dict(domain="gn04-synthetic-v1", n=1, prev="0"*64,
+                                candidate="a"*40, authorization="a1", slot="s1"))
+              a_hash = hashlib.sha256(canonical(a) + sa).hexdigest()
+              b, sb = sign(dict(a, n=2, prev=a_hash, authorization="a2", slot="s2"))
+              cases = {
+                  "accept-authenticated-chain": check([(a, sa), (b, sb)]),
+                  "reject-foreign-key": not check([sign(a, "other")]),
+                  "reject-altered-record": not check([(dict(a, slot="s9"), sa)]),
+                  "reject-foreign-domain": not check([sign(dict(a, domain="other"))]),
+                  "reject-stale-candidate": not check([sign(dict(a, candidate="b"*40))]),
+                  "reject-broken-link": not check([(a, sa), sign(dict(b, prev="9"*64))]),
+                  "reject-reused-authorization": not check([(a, sa), sign(dict(b, authorization="a1"))]),
+                  "reject-reused-slot": not check([(a, sa), sign(dict(b, slot="s1"))]),
+                  "reject-reordered-chain": not check([(b, sb), (a, sa)]),
+              }
+              for name, ok in cases.items():
+                  print(name, "PASS" if ok else "FAIL", flush=True)
+              assert all(cases.values())
+          PY
