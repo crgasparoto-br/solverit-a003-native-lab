@@ -71,6 +71,12 @@ jobs:
               for item, sha, ref in expected:
                   need(item["repo"]["id"] == REPO_ID and item["sha"] == sha and item["ref"] == ref, "fixture identity changed")
           
+          def validate_rule():
+              _, rules = request("GET", PREFIX + "/rules/branches/lab%2Frevoke-target")
+              entries = [r for r in rules if r.get("type") == "required_status_checks"]
+              need(len(entries) == 1 and entries[0].get("ruleset_id") == 29760472, "effective lab ruleset missing")
+              need(entries[0]["parameters"]["required_status_checks"] == [{"context":NAME,"integration_id":APP}], "check source not pinned")
+          
           def check_rows():
               _, reply = request("GET", PREFIX + "/commits/" + HEAD + "/check-runs?filter=all&per_page=100")
               rows = reply["check_runs"]
@@ -82,6 +88,7 @@ jobs:
               need(os.environ.get("GITHUB_REF") == "refs/heads/lab/revoke-driver" and os.environ.get("GITHUB_EVENT_NAME") == "push", "wrong trigger")
               need(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "reruns forbidden")
               validate_fixture()
+              validate_rule()
               need(check_rows() == [], "fixture already has a matching check; no writes")
               key = os.environ.pop("LAB_APP_KEY", "")
               need(key.startswith("-----BEGIN ") and "PRIVATE KEY-----" in key.splitlines()[0], "dedicated environment key missing")
@@ -110,6 +117,7 @@ jobs:
                   _, visible = request("GET", "/installation/repositories?per_page=2", token)
                   need(visible["total_count"] == 1 and [r["id"] for r in visible["repositories"]] == [REPO_ID], "installation repository scope differs")
                   validate_fixture()
+                  validate_rule()
                   need(check_rows() == [], "check already exists; no writes")
                   sc, created = request("POST", PREFIX + "/check-runs", token, {"name":NAME,"head_sha":HEAD,"status":"in_progress","external_id":"gn04-lab-seed:" + os.environ["GITHUB_RUN_ID"]})
                   need(sc == 201 and created["app"]["id"] == APP and created["head_sha"] == HEAD and created["status"] == "in_progress" and created["conclusion"] is None, "check identity or state differs; no retry")
