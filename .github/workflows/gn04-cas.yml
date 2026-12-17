@@ -1,0 +1,78 @@
+name: GN-04 native synthetic CAS
+on:
+  push:
+    branches: [lab/gn04-cas-test]
+    paths: [.github/workflows/gn04-cas.yml]
+permissions:
+  contents: write
+jobs:
+  synthetic-native-cas:
+    runs-on: ubuntu-latest
+    env:
+      LAB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Race two synthetic updates on the disposable state branch
+        run: |
+          python3 - <<'PY'
+          import base64, concurrent.futures, json, os, re, threading, urllib.error, urllib.request
+          
+          repo = "crgasparoto-br/solverit-a003-native-lab"
+          target = "lab/gn04-cas-state"
+          base = "0aa9642c02ac091ba2eb942d52760c32d89a55c6"
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          assert os.environ["GITHUB_REF"] == "refs/heads/lab/gn04-cas-test"
+          url = "https://api.github.com/graphql"
+          token = os.environ["LAB_TOKEN"]
+          mutation = """mutation($input:CreateCommitOnBranchInput!){
+            createCommitOnBranch(input:$input){commit{oid parents(first:1){nodes{oid}}}}
+          }"""
+          query = """query {
+            repository(owner:"crgasparoto-br",name:"solverit-a003-native-lab") {
+              ref(qualifiedName:"refs/heads/lab/gn04-cas-state") { target { oid } }
+            }
+          }"""
+          def request(query, variables=None):
+              body = {"query": query, "variables": variables or {}}
+              req = urllib.request.Request(url, json.dumps(body).encode(), headers={
+                  "Authorization": "Bearer " + token, "Content-Type": "application/json",
+                  "User-Agent": "gn04-synthetic-cas-probe",
+              })
+              try:
+                  with urllib.request.urlopen(req, timeout=25) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as error:
+                  print("HTTP status:", error.code, flush=True)
+                  raise RuntimeError("GitHub API refusal; no retry")
+          
+          def current():
+              return request(query)["data"]["repository"]["ref"]["target"]["oid"]
+          
+          assert current() == base, "Fixture must be unused; stop without retry"
+          barrier = threading.Barrier(2)
+          def contender(label):
+              payload = base64.b64encode(("Synthetic CAS contender " + label + "\n").encode()).decode()
+              args = {"input": {
+                  "branch": {"repositoryNameWithOwner": repo, "branchName": target},
+                  "expectedHeadOid": base,
+                  "message": {"headline": "test: record synthetic CAS contender " + label},
+                  "fileChanges": {"additions": [{"path": "synthetic-winner.txt", "contents": payload}]}
+              }}
+              barrier.wait(timeout=8)
+              response = request(mutation, args)
+              result = (response.get("data") or {}).get("createCommitOnBranch")
+              errors = response.get("errors", [])
+              if result:
+                  return {"label":label,"commit":result["commit"]["oid"],"parent":result["commit"]["parents"]["nodes"][0]["oid"]}
+              return {"label":label,"errors":[str(e.get("message",""))[:240] for e in errors]}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              attempts = list(pool.map(contender, ("a", "b")))
+          print("CAS outcomes:", json.dumps(attempts, sort_keys=True))
+          wins = [x for x in attempts if "commit" in x]
+          losses = [x for x in attempts if "errors" in x]
+          assert len(wins) == len(losses) == 1
+          assert wins[0]["parent"] == base
+          assert any(re.search(r"expected|does not match", error, re.I) for error in losses[0]["errors"])
+          assert any(re.search(r"head|branch|oid", error, re.I) for error in losses[0]["errors"])
+          assert current() == wins[0]["commit"]
+          print("PASS: single committed child, stale expected head rejected, remote ref matches the winner", flush=True)
+          PY
