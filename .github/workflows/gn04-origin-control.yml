@@ -1,0 +1,15 @@
+name: GN04 origin control (GitHub Actions only)
+on:
+  push:
+    branches: ["lab/gn04-origin-control"]
+    paths: [".github/workflows/gn04-origin-control.yml"]
+permissions: {}
+jobs:
+  synthetic_source_control:
+    if: github.repository_id == '1499935566' && github.ref == 'refs/heads/lab/gn04-origin-control' && github.run_attempt == '1'
+    name: gn04-candidate-authority
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Identify synthetic control, not authorization
+        run: printf '%s\n' 'Synthetic GN-T05 origin comparator. No credentials, no authorization, no merge.'
