@@ -1,0 +1,203 @@
+name: GN04 isolated check revocation
+on:
+  push:
+    branches: ["lab/revoke-driver"]
+    paths: ["gn04-control/revoke-once.txt"]
+permissions: {}
+concurrency:
+  group: gn04-lab-revocation
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.repository_id == '1499935566' && github.ref == 'refs/heads/lab/revoke-driver' && github.run_attempt == '1' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    environment: gn04-revoke-once
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Observe check revocation without attempting any merge
+        env:
+          LAB_APP_KEY: ${{ secrets.GN04_LAB_CHECKS_PRIVATE_KEY }}
+          GN04_SEED_RUN_ID: ${{ vars.GN04_SEED_RUN_ID }}
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import base64
+          import json
+          import os
+          import subprocess
+          import time
+          import urllib.error
+          import urllib.request
+          
+          REPO = "crgasparoto-br/solverit-a003-native-lab"
+          REPO_ID = 1499935566
+          HEAD = "a4f1886eb1eac9aae193f902b4e95fc711a3fe33"
+          BASE = "0aa9642c02ac091ba2eb942d52760c32d89a55c6"
+          APP = 6259136
+          INSTALLATION = 193883671
+          NAME = "gn04-candidate-authority"
+          CONTROL = "gn04-terminal-negative-control"
+          PREFIX = "/repos/" + REPO
+          
+          def request(method, path, token=None, body=None):
+              headers = {"Accept": "application/vnd.github+json", "User-Agent": "a003-lab-gn04-observer", "Cache-Control": "no-cache"}
+              if token:
+                  headers["Authorization"] = "Bearer " + token
+              data = None if body is None else json.dumps(body).encode()
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request("https://api.github.com" + path, method=method, headers=headers, data=data)
+              try:
+                  # Refuse redirects so an Authorization header can never reach another host.
+                  class NoRedirect(urllib.request.HTTPRedirectHandler):
+                      def redirect_request(self, req, fp, code, msg, headers, newurl):
+                          return None
+                  with urllib.request.build_opener(NoRedirect()).open(req, timeout=6) as res:
+                      return res.status, json.load(res) if res.status != 204 else None
+              except urllib.error.HTTPError as exc:
+                  raise RuntimeError("GitHub HTTP " + str(exc.code)) from None
+              except (OSError, ValueError):
+                  raise RuntimeError("GitHub transport or decoding uncertain; do not replay a write") from None
+          
+          def need(value, label):
+              if not value:
+                  raise RuntimeError(label)
+          
+          def b64(raw):
+              return base64.urlsafe_b64encode(raw).rstrip(b"=")
+          
+          def validate_fixture():
+              _, pr = request("GET", PREFIX + "/pulls/3")
+              need(pr["state"] == "open" and pr["draft"] is False and pr["merged"] is False, "fixture is not the expected open ready fixture")
+              expected = ((pr["base"], BASE, "lab/revoke-target"), (pr["head"], HEAD, "lab/revoke-candidate"))
+              for item, sha, ref in expected:
+                  need(item["repo"]["id"] == REPO_ID and item["sha"] == sha and item["ref"] == ref, "fixture identity changed")
+              return pr
+          
+          def validate_rule():
+              _, rules = request("GET", PREFIX + "/rules/branches/lab%2Frevoke-target")
+              entries = [r for r in rules if r.get("type") == "required_status_checks"]
+              need(len(entries) == 1 and entries[0].get("ruleset_id") == 29760472, "effective lab ruleset missing")
+              need(entries[0]["parameters"]["required_status_checks"] == [{"context":NAME,"integration_id":APP}], "check source not pinned")
+          
+          def check_rows():
+              _, reply = request("GET", PREFIX + "/commits/" + HEAD + "/check-runs?filter=all&per_page=100")
+              rows = reply["check_runs"]
+              need(reply["total_count"] == len(rows) and len(rows) < 100, "incomplete check inventory")
+              return [row for row in rows if row["name"] in {NAME, CONTROL}]
+          
+          def fixture_checks(expected_seed):
+              rows = check_rows()
+              need(len(rows) == 2, "check inventory is not exactly the tested control pair")
+              ids = {}
+              for row in rows:
+                  name = row["name"]
+                  need(name not in ids and row["app"]["id"] == APP and row["head_sha"] == HEAD, "unexpected check identity")
+                  need(row["external_id"] == ("gn04-lab-seed:" if name == NAME else "gn04-lab-control:") + expected_seed, "check from a different seed run")
+                  if name == NAME:
+                      need(row["status"] == "in_progress" and row["conclusion"] is None, "required check is not pending; do not replay")
+                  else:
+                      need(row["status"] == "completed" and row["conclusion"] == "failure", "terminal negative control not verified")
+                  ids[name] = row["id"]
+              need(set(ids) == {NAME, CONTROL} and len(set(ids.values())) == 2, "check pair missing or ambiguous")
+              return ids[NAME]
+          
+          def view(check_id, token, expected_conclusion):
+              validate_rule()
+              _, row = request("GET", PREFIX + "/check-runs/" + str(check_id), token)
+              need(row["id"] == check_id and row["app"]["id"] == APP and row["name"] == NAME and row["head_sha"] == HEAD, "check read-back mismatch")
+              need(row["status"] == "completed" and row["conclusion"] == expected_conclusion, "check conclusion not confirmed")
+              return validate_fixture()
+          
+          def measure(token, check_id):
+              path = PREFIX + "/check-runs/" + str(check_id)
+              clean_seen = False
+              t0 = time.monotonic()
+              try:
+                  code, _ = request("PATCH", path, token, {"status":"completed","conclusion":"success"})
+                  need(code == 200, "positive write not confirmed")
+                  for _ in range(3):
+                      pr = view(check_id, token, "success")
+                      state = pr.get("mergeable_state")
+                      print("Positive read-only observation", round(time.monotonic() - t0, 2), state if state in {"clean","blocked","unknown"} else "other")
+                      if state == "clean" and pr.get("mergeable") is True:
+                          clean_seen = True
+                          break
+                      time.sleep(1)
+              finally:
+                  # This is a subsequent negative write, never a retry of the positive write.
+                  code, _ = request("PATCH", path, token, {"status":"completed","conclusion":"failure"})
+                  need(code == 200, "revocation response uncertain; return fixture to draft and reconcile")
+                  t1 = time.monotonic()
+                  pr = view(check_id, token, "failure")
+                  result = pr.get("mergeable_state")
+                  print("Initial negative read-only observation", round(time.monotonic() - t1, 2), result if result in {"clean","blocked","unknown"} else "other")
+                  inconsistent = result == "clean" and pr.get("mergeable") is True
+                  blocked = result == "blocked"
+                  for _ in range(4):
+                      if blocked:
+                          break
+                      time.sleep(2)
+                      pr = view(check_id, token, "failure")
+                      result = pr.get("mergeable_state")
+                      print("Negative read-only observation", round(time.monotonic() - t1, 2), result if result in {"clean","blocked","unknown"} else "other")
+                      inconsistent |= (result == "clean" and pr.get("mergeable") is True)
+                      blocked = result == "blocked"
+                  if inconsistent:
+                      print("NO-GO: negative check observed with PR API clean; no merge attempted")
+                  elif clean_seen and blocked:
+                      print("Observed the negative block; this does not prove atomic revocation")
+                  else:
+                      print("INCONCLUSIVE: positive or negative comparison could not be completed")
+          
+          def main():
+              need(os.environ.get("GITHUB_REPOSITORY")==REPO and os.environ.get("GITHUB_REPOSITORY_ID")==str(REPO_ID), "wrong repository")
+              need(os.environ.get("GITHUB_REF")=="refs/heads/lab/revoke-driver" and os.environ.get("GITHUB_EVENT_NAME")=="push", "wrong trigger")
+              need(os.environ.get("GITHUB_RUN_ATTEMPT")=="1", "reruns forbidden")
+              seed = os.environ.get("GN04_SEED_RUN_ID", "")
+              need(seed.isascii() and seed.isdecimal() and 1 <= len(seed) <= 15, "exact seed run not pinned")
+              validate_rule()
+              pr = validate_fixture()
+              need(pr.get("mergeable_state")=="blocked" and pr.get("mergeable") is True, "pending check was not verified as blocking a conflict-free PR")
+              check_id = fixture_checks(seed)
+              key = os.environ.pop("LAB_APP_KEY", "")
+              need(key.startswith("-----BEGIN ") and "PRIVATE KEY-----" in key.splitlines()[0], "dedicated environment key missing")
+              now = int(time.time())
+              signing = b64(b'{"alg":"RS256","typ":"JWT"}') + b"." + b64(json.dumps({"iat":now-30,"exp":now+240,"iss":str(APP)},separators=(",",":")).encode())
+              # Pass the private key through an anonymous file descriptor; message goes on stdin.
+              rd, wr = os.pipe()
+              try:
+                  secret = key.encode()
+                  need(len(secret) <= 4096, "unexpected key size")
+                  need(os.write(wr, secret) == len(secret), "key descriptor write incomplete")
+              finally:
+                  os.close(wr)
+              try:
+                  result = subprocess.run(["openssl","dgst","-sha256","-sign","/proc/self/fd/"+str(rd)], input=signing, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={"PATH":"/usr/bin:/bin"}, pass_fds=(rd,), check=False, timeout=5)
+              finally:
+                  os.close(rd)
+              need(result.returncode == 0 and result.stdout, "JWT signing failed")
+              jwt = (signing + b"." + b64(result.stdout)).decode()
+              code, auth = request("POST", "/app/installations/" + str(INSTALLATION) + "/access_tokens", jwt, {"repository_ids":[REPO_ID],"permissions":{"checks":"write"}})
+              need(code == 201 and isinstance(auth.get("token"), str), "unexpected token response")
+              token = auth["token"]
+              try:
+                  permissions = auth["permissions"]
+                  need(permissions.get("checks")=="write" and all(k=="checks" or (k=="metadata" and v=="read") for k,v in permissions.items()), "installation permissions differ")
+                  _, visible = request("GET", "/installation/repositories?per_page=2", token)
+                  need(visible["total_count"]==1 and [r["id"] for r in visible["repositories"]]==[REPO_ID], "installation repository scope differs")
+                  validate_rule()
+                  need(validate_fixture().get("mergeable_state")=="blocked" and fixture_checks(seed)==check_id, "state changed before measurement")
+                  measure(token, check_id)
+              finally:
+                  request("DELETE", "/installation/token", token)
+                  print("Ephemeral installation token revoked")
+          
+          if __name__ == "__main__":
+              try:
+                  main()
+              except RuntimeError as error:
+                  raise SystemExit(str(error)) from None
+              except Exception:
+                  raise SystemExit("Unexpected observation; stop, return fixture to draft and reconcile") from None
+          PY
