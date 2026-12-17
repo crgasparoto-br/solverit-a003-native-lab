@@ -1,0 +1,44 @@
+name: GN04 interrupted worker negative control
+on:
+  push:
+    branches: ["lab/gn04-timeout-once"]
+    paths: [".github/workflows/gn04-timeout-once.yml"]
+permissions: {}
+jobs:
+  bounded_worker:
+    if: github.repository_id == '1499935566' && github.ref == 'refs/heads/lab/gn04-timeout-once' && github.run_attempt == '1'
+    name: Worker interrupted by timeout
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    outputs:
+      finished: ${{ steps.signal.outputs.finished }}
+    steps:
+      - name: Controlled sleep exceeding the job timeout
+        run: sleep 120
+      - name: Successful completion signal
+        id: signal
+        run: echo 'finished=yes' >> "$GITHUB_OUTPUT"
+  deny_interrupted:
+    if: always() && github.repository_id == '1499935566' && github.ref == 'refs/heads/lab/gn04-timeout-once' && github.run_attempt == '1'
+    name: Explicit denial for interrupted worker
+    needs: bounded_worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      WORKER_RESULT: ${{ needs.bounded_worker.result }}
+      WORKER_FINISHED: ${{ needs.bounded_worker.outputs.finished }}
+    steps:
+      - name: Evaluate completion without any GitHub writes
+        shell: bash
+        run: |
+          printf 'worker-result=%s completion-signal=%s\n' "$WORKER_RESULT" "${WORKER_FINISHED:-absent}"
+          if [[ "$WORKER_RESULT" == success && "$WORKER_FINISHED" == yes ]]; then
+            printf 'INCONCLUSIVE: timeout was not exercised\n'
+            exit 2
+          fi
+          if [[ "$WORKER_RESULT" == cancelled || "$WORKER_RESULT" == failure ]] && [[ -z "$WORKER_FINISHED" ]]; then
+            printf 'DENIED: worker interrupted before completing; no authorization emitted\n'
+            exit 1
+          fi
+          printf 'INCONCLUSIVE: unexpected worker state; no authorization emitted\n'
+          exit 2
