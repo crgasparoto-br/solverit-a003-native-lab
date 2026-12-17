@@ -5,7 +5,7 @@ Synthetic observations only. No merge, activation, live authority or approval is
 | Control | Present state | Next evidence that would materially change the result |
 | --- | --- | --- |
 | GN-T01 concurrency | Real Git CAS observed one winner and a refusal, but the harness failed and did not establish exclusive writers. | One controlled writer path with complete effects and a verified ACL; preserve the original failed run. |
-| GN-T02 interrupted runner | Not shown. | Evidence that a tested interruption does not leave an accepted authorization. Do not equate a job timeout with revocation. |
+| GN-T02 interrupted runner | [Run 49965378786](https://github.com/crgasparoto-br/solverit-a003-native-lab/actions/runs/49965378786), attempt 1: worker 154010390524 cancelled before signaling completion; dependent job 154010984038 observed the cancelled/absent pair and explicitly denied. | This no-write runner control does not establish denial after a previously positive check, after an effect, or enforcement in the integrated gate. |
 | GN-T03 authorization reuse | Covered only in the in-memory signature contract. | Read-back of durable consumption by a fresh runner with identity and one accepted effect. |
 | GN-T04 historical alteration | Older and divergent fixture views rejected. | Protected authority and checkpoint evaluated after a real restore of disposable state; lab fixture pin is not independent custody. |
 | GN-T05 incorrect issuer | Ruleset 29760472 is active on the single disposable target and pins the check to App 6259136. | Verify that the configured origin, not merely a check name, determines the PR result; app creation alone is not enforcement evidence. |
