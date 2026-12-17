@@ -1,0 +1,71 @@
+name: GN-04 synthetic uncertain acknowledgement
+on:
+  push:
+    branches: [lab/gn04-ack-probe]
+    paths: [.github/workflows/gn04-ack.yml]
+permissions: {}
+jobs:
+  send-once:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      LAB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Submit one synthetic mutation and discard the acknowledgement
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          repo = 'crgasparoto-br/solverit-a003-native-lab'
+          assert os.environ['GITHUB_REPOSITORY'] == repo
+          assert os.environ['GITHUB_REF'] == 'refs/heads/lab/gn04-ack-probe'
+          assert os.environ['GITHUB_RUN_ATTEMPT'] == '1', 'Never repeat this sender'
+          marker = f"synthetic GN-T08 run {os.environ['GITHUB_RUN_ID']} attempt 1\n"
+          req = urllib.request.Request('https://api.github.com/graphql', data=json.dumps({
+              'query':'mutation($i:CreateCommitOnBranchInput!){createCommitOnBranch(input:$i){commit{oid}}}',
+              'variables': {'i':{
+                  'branch':{'repositoryNameWithOwner':repo,'branchName':'lab/gn04-cas-state'},
+                  'expectedHeadOid':'9e0efa5f98cd9f0dc5fada8c74fbe51d82ca246d',
+                  'message':{'headline':'test: persist one synthetic GN-T08 marker'},
+                  'fileChanges':{'additions':[{'path':'synthetic-ack-marker.txt',
+                    'contents':base64.b64encode(marker.encode()).decode()}]}
+              }}
+          }).encode(), headers={'Authorization':'Bearer '+os.environ['LAB_TOKEN'],
+              'Content-Type':'application/json','User-Agent':'gn04-synthetic-ack'})
+          with urllib.request.urlopen(req,timeout=20) as response:
+              print(f'Synthetic sender: HTTP {response.status}; response body intentionally not read.')
+          PY
+  recover-read-only:
+    if: ${{ always() }}
+    needs: send-once
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      LAB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Reconcile in a fresh runner using only GET
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, os, urllib.parse, urllib.request
+          repo = 'crgasparoto-br/solverit-a003-native-lab'
+          assert os.environ['GITHUB_REPOSITORY'] == repo
+          ancestor = '9e0efa5f98cd9f0dc5fada8c74fbe51d82ca246d'
+          base = f'https://api.github.com/repos/{repo}/'
+          def read(path):
+              q = urllib.request.Request(base+path,headers={'Authorization':'Bearer '+os.environ['LAB_TOKEN'],
+                    'Accept':'application/vnd.github+json','User-Agent':'gn04-synthetic-ack-reader'})
+              with urllib.request.urlopen(q,timeout=20) as response:
+                  return json.load(response)
+          ref = urllib.parse.quote('lab/gn04-cas-state',safe='')
+          sha = read('branches/'+ref)['commit']['sha']
+          assert sha != ancestor, 'UNKNOWN: no committed result observed; never resend'
+          commit = read('commits/'+sha)
+          assert [x['sha'] for x in commit['parents']] == [ancestor], 'UNKNOWN: not one direct successor'
+          assert [x['filename'] for x in commit['files']] == ['synthetic-ack-marker.txt']
+          entry = read('contents/synthetic-ack-marker.txt?ref='+sha)
+          expected = f"synthetic GN-T08 run {os.environ['GITHUB_RUN_ID']} attempt 1\n".encode()
+          assert entry['encoding']=='base64' and base64.b64decode(entry['content'])==expected
+          assert read('branches/'+ref)['commit']['sha']==sha, 'UNKNOWN: ref changed'
+          print(f'PASS: one committed marker, candidate={sha}, sha256={hashlib.sha256(expected).hexdigest()}; no resend.')
+          PY
