@@ -1,0 +1,80 @@
+name: GN-04 synthetic checkpoint continuity
+on:
+  push:
+    branches: [lab/gn04-floor-observer]
+    paths: [.github/workflows/gn04-floor-observer.yml]
+permissions:
+  contents: read
+jobs:
+  fresh-observer:
+    runs-on: ubuntu-latest
+    env:
+      LAB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Compare authenticated Git objects against a pinned fixture checkpoint
+        run: |
+          python3 - <<'PY'
+          import functools, json, os, urllib.request
+          repo = 'crgasparoto-br/solverit-a003-native-lab'
+          assert os.environ['GITHUB_REPOSITORY'] == repo
+          headers={'Authorization':'Bearer '+os.environ['LAB_TOKEN'],
+              'Accept':'application/vnd.github+json','User-Agent':'gn04-checkpoint-observer'}
+          # This pin is a test input from this workflow commit, not recovered
+          # from the contents of any candidate view. It is not an independent
+          # production witness.
+          old='0aa9642c02ac091ba2eb942d52760c32d89a55c6'
+          checkpoint='9e0efa5f98cd9f0dc5fada8c74fbe51d82ca246d'
+          extension='7f4931a89d1196b5f16f294117fd6b4d53ae709f'
+          sibling='e00d7a95a0070f1b10381d3a41deac24df6528d0'
+          longer_divergence='ec7eb7d88ef5284539f60a6f244732e031c9d6cf'
+
+          @functools.lru_cache
+          def parents(sha):
+              req=urllib.request.Request(f'https://api.github.com/repos/{repo}/commits/{sha}',headers=headers)
+              with urllib.request.urlopen(req,timeout=15) as response:
+                  payload=json.load(response)
+              if payload['sha']!=sha:
+                  raise ValueError('SHA mismatch')
+              return tuple(x['sha'] for x in payload['parents'])
+
+          def lineage(sha):
+              seen=[]
+              while sha is not None:
+                  if sha in seen or len(seen)>=12:
+                      raise ValueError('Invalid or out-of-bound fixture chain')
+                  seen.append(sha)
+                  ps=parents(sha)
+                  if len(ps)>1:
+                      raise ValueError('Unexpected merge in single-parent fixture')
+                  sha=ps[0] if ps else None
+              return tuple(seen)
+
+          def decide(floor,candidate):
+              if floor is None:
+                  return 'unknown'
+              try:
+                  history=lineage(candidate)
+                  previous=lineage(floor)
+              except (OSError, ValueError, KeyError):
+                  return 'unknown'
+              if candidate==floor:
+                  return 'observe-only'
+              if floor in history:
+                  return 'accept-extension'
+              if candidate in previous:
+                  return 'reject-rollback'
+              return 'reject-divergence'
+
+          assert len(lineage(longer_divergence)) > len(lineage(checkpoint))
+          for name,floor,candidate,expected in [
+              ('extension',checkpoint,extension,'accept-extension'),
+              ('older authentic commit',checkpoint,old,'reject-rollback'),
+              ('same-height sibling',checkpoint,sibling,'reject-divergence'),
+              ('longer fork',checkpoint,longer_divergence,'reject-divergence'),
+              ('missing checkpoint',None,extension,'unknown'),
+              ('same checkpoint',checkpoint,checkpoint,'observe-only'),
+          ]:
+              observed=decide(floor,candidate)
+              print(f'{name}: {observed}',flush=True)
+              assert observed==expected
+          PY
